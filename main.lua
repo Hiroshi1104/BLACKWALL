@@ -42,6 +42,8 @@ local toggles = {
     Freecam = false,
     ViewLine = false,
     ProjectilePreview = false,
+    ProjSpearOnly = true,
+    ProjShowFull = true,
     AntiAFK = false,
     HitboxExtender = false,
     HitboxHead = true,
@@ -117,7 +119,8 @@ local cfg = {
     camFov = 70,
     freecamSpeed = 50,
     viewLineLength = 60,
-    projSpeed = 158, projGravity = 0.47, projRange = 300, projPitch = 0, projHeight = 1.5, projForward = 2,
+    projSpeed = 158, projGravity = 0.47, projRange = 400, projPitch = 0, projHeight = 1.5, projForward = 2,
+    projChargeTime = 1, projMinCharge = 0.3,
     hitboxSize = 8,
     hitboxTransparency = 0.7,
     dofFar = 0.8,
@@ -236,6 +239,7 @@ local function saveSettings()
         freecamSpeed = cfg.freecamSpeed,
         viewLineLength = cfg.viewLineLength,
         projSpeed = cfg.projSpeed, projGravity = cfg.projGravity, projRange = cfg.projRange,
+        projChargeTime = cfg.projChargeTime, projMinCharge = cfg.projMinCharge,
         projPitch = cfg.projPitch, projHeight = cfg.projHeight, projForward = cfg.projForward,
         hitboxSize = cfg.hitboxSize,
         hitboxTransparency = cfg.hitboxTransparency,
@@ -598,7 +602,7 @@ footerLeft.BackgroundTransparency = 1
 footerLeft.Position = UDim2.new(0, 10, 0, 1)
 footerLeft.Size = UDim2.new(0.6, 0, 1, -1)
 footerLeft.Font = Enum.Font.Code
-footerLeft.Text = "NETRUNNER  ▸  " .. string.upper(lplr.Name) .. "  •  BUILD: VEIL-PREVIEW"
+footerLeft.Text = "NETRUNNER  ▸  " .. string.upper(lplr.Name) .. "  •  BUILD: SPEAR-CHARGE"
 footerLeft.TextColor3 = C.muted
 footerLeft.TextSize = 9
 footerLeft.TextXAlignment = Enum.TextXAlignment.Left
@@ -1138,6 +1142,8 @@ createToggle("View Line", "ViewLine")
 createSlider("View Line Length", 10, 300, cfg.viewLineLength, function(v) cfg.viewLineLength = v end, "viewLineLength")
 createSection("[ PROJECTILE PREVIEW ]")
 createToggle("Projectile Preview", "ProjectilePreview")
+createToggle("Only In Spear Mode", "ProjSpearOnly")
+createToggle("Show Full Charge Path", "ProjShowFull")
 createActionButton("Use Veil Spear Values", function()
     for _, slider in ipairs(ESPX.sliders) do
         if slider.key == "projSpeed" then slider.set(158)
@@ -1152,7 +1158,9 @@ createActionButton("Use Veil Spear Values", function()
     saveSettings()
     return "[VEIL SPEAR]"
 end)
-createSlider("Projectile Speed", 20, 500, cfg.projSpeed, function(v) cfg.projSpeed = v end, "projSpeed")
+createSlider("Speed (Full Charge)", 20, 500, cfg.projSpeed, function(v) cfg.projSpeed = v end, "projSpeed")
+createSlider("Full Charge Time (s)", 0.2, 3, cfg.projChargeTime, function(v) cfg.projChargeTime = v end, "projChargeTime", 0.05)
+createSlider("No-Charge Speed", 0, 1, cfg.projMinCharge, function(v) cfg.projMinCharge = v end, "projMinCharge", 0.05)
 createSlider("Projectile Gravity", 0, 2, cfg.projGravity, function(v) cfg.projGravity = v end, "projGravity")
 createSlider("Projectile Range", 50, 1000, cfg.projRange, function(v) cfg.projRange = v end, "projRange")
 createSlider("Projectile Pitch (+/-)", -20, 20, cfg.projPitch, function(v) cfg.projPitch = v end, "projPitch", 0.5)
@@ -5292,23 +5300,95 @@ do
 end
 
 do
-    local STEPS = 30
-    local segments = {}
-    local marker = nil
+    local STEPS = 24
+    local solid, faint = {}, {}
+    local markerNow, markerFull = nil, nil
     local rayParams = nil
+    local chargeStart, wasPressed = nil, false
+    local fullCache = {points = nil, hit = nil, onCharacter = false}
+    local frameCount = 0
 
     local function getParams()
         if not rayParams then
             rayParams = RaycastParams.new()
             rayParams.FilterType = Enum.RaycastFilterType.Exclude
         end
-        rayParams.FilterDescendantsInstances = {lplr.Character}
         return rayParams
     end
 
+    local function castLine(origin, delta, filter)
+        local params = getParams()
+        for _ = 1, 6 do
+            params.FilterDescendantsInstances = filter
+            local result = ws:Raycast(origin, delta, params)
+            if not result then return nil, false end
+            local model = result.Instance:FindFirstAncestorOfClass("Model")
+            local isCharacter = model ~= nil and model:FindFirstChildOfClass("Humanoid") ~= nil
+            if isCharacter or result.Instance:IsA("Terrain") or result.Normal.Y > 0.5 then
+                return result, isCharacter
+            end
+            filter[#filter + 1] = result.Instance
+        end
+        return nil, false
+    end
+
+    local function simulate(start, direction, speed, acceleration, range, character)
+        local filter = {character}
+        local points = {start}
+        local position, velocity = start, direction * speed
+        local stepTime = (range / speed) / STEPS
+        for _ = 1, STEPS do
+            local nextPosition = position + velocity * stepTime + acceleration * (0.5 * stepTime * stepTime)
+            local result, isCharacter = castLine(position, nextPosition - position, filter)
+            if result then
+                points[#points + 1] = result.Position
+                return points, result, isCharacter
+            end
+            points[#points + 1] = nextPosition
+            position = nextPosition
+            velocity = velocity + acceleration * stepTime
+        end
+        return points, nil, false
+    end
+
+    local function drawPath(camera, points, pool, color, transparency)
+        local previous, used = nil, 0
+        for _, point in ipairs(points) do
+            local screen = camera:WorldToViewportPoint(point)
+            local current = (screen.Z > 0) and Vector2.new(screen.X, screen.Y) or nil
+            if previous and current then
+                used += 1
+                local line = pool[used]
+                if not line then
+                    line = Drawing.new("Line")
+                    line.Thickness = 2
+                    pool[used] = line
+                end
+                line.Color = color
+                line.Transparency = transparency
+                line.From = previous
+                line.To = current
+                line.Visible = true
+            end
+            previous = current
+        end
+        for index = used + 1, #pool do pool[index].Visible = false end
+    end
+
+    local function newMarker(radius)
+        local marker = Drawing.new("Circle")
+        marker.NumSides = 24
+        marker.Radius = radius
+        marker.Thickness = 2
+        marker.Filled = false
+        return marker
+    end
+
     local function hideAll()
-        for _, line in ipairs(segments) do line.Visible = false end
-        if marker then marker.Visible = false end
+        for _, line in ipairs(solid) do line.Visible = false end
+        for _, line in ipairs(faint) do line.Visible = false end
+        if markerNow then markerNow.Visible = false end
+        if markerFull then markerFull.Visible = false end
     end
 
     ESPX.track(rs.RenderStepped:Connect(function()
@@ -5316,16 +5396,27 @@ do
         local camera = ws.CurrentCamera
         local character = lplr.Character
         local root = character and character:FindFirstChild("HumanoidRootPart")
-        if not toggles.ProjectilePreview or not camera or not root then
+        local active = toggles.ProjectilePreview and camera ~= nil and root ~= nil
+        if active and toggles.ProjSpearOnly and character:GetAttribute("spearmode") ~= true then active = false end
+        if not active then
             hideAll()
+            chargeStart = nil
+            wasPressed = false
             return
         end
 
-        local params = getParams()
+        local pressed = uis:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+        local now = os.clock()
+        if pressed and not wasPressed then chargeStart = now end
+        if not pressed then chargeStart = nil end
+        wasPressed = pressed
+        local charge = chargeStart and math.clamp((now - chargeStart) / math.max(cfg.projChargeTime, 0.05), 0, 1) or 0
+        local minShare = math.clamp(cfg.projMinCharge, 0, 1)
+        local speedNow = math.max(cfg.projSpeed * (minShare + (1 - minShare) * charge), 1)
+
         local cameraCFrame = camera.CFrame
         local look = cameraCFrame.LookVector
-
-        local aimHit = ws:Raycast(cameraCFrame.Position, look * 1000, params)
+        local aimHit = castLine(cameraCFrame.Position, look * 1000, {character})
         local aimPoint = aimHit and aimHit.Position or (cameraCFrame.Position + look * 1000)
 
         local flat = Vector3.new(look.X, 0, look.Z)
@@ -5341,77 +5432,61 @@ do
             end
         end
 
-        local speed = math.max(cfg.projSpeed, 1)
         local acceleration = Vector3.new(0, -ws.Gravity * cfg.projGravity, 0)
-        local stepTime = (cfg.projRange / speed) / STEPS
-        local points = {start}
-        local position, velocity = start, direction * speed
-        local hit = nil
-        for _ = 1, STEPS do
-            local nextPosition = position + velocity * stepTime + acceleration * (0.5 * stepTime * stepTime)
-            local result = ws:Raycast(position, nextPosition - position, params)
-            if result then
-                points[#points + 1] = result.Position
-                hit = result
-                break
-            end
-            points[#points + 1] = nextPosition
-            position = nextPosition
-            velocity = velocity + acceleration * stepTime
-        end
+        local orange = Color3.fromRGB(255, 170, 0)
 
-        local previous = nil
-        local used = 0
-        for _, point in ipairs(points) do
-            local screen = camera:WorldToViewportPoint(point)
-            local current = (screen.Z > 0) and Vector2.new(screen.X, screen.Y) or nil
-            if previous and current then
-                used += 1
-                local line = segments[used]
-                if not line then
-                    line = Drawing.new("Line")
-                    line.Thickness = 2
-                    line.Color = Color3.fromRGB(255, 170, 0)
-                    segments[used] = line
-                end
-                line.From = previous
-                line.To = current
-                line.Visible = true
-            end
-            previous = current
-        end
-        for index = used + 1, #segments do segments[index].Visible = false end
-
+        local points, hit, onCharacter = simulate(start, direction, speedNow, acceleration, cfg.projRange, character)
+        drawPath(camera, points, solid, orange, 1)
         if hit then
             local screen = camera:WorldToViewportPoint(hit.Position)
             if screen.Z > 0 then
-                if not marker then
-                    marker = Drawing.new("Circle")
-                    marker.NumSides = 24
-                    marker.Radius = 8
-                    marker.Thickness = 2
-                    marker.Filled = false
-                end
-                local model = hit.Instance:FindFirstAncestorOfClass("Model")
-                local onCharacter = model and model:FindFirstChildOfClass("Humanoid") ~= nil
-                marker.Color = onCharacter and Color3.fromRGB(255, 40, 40) or Color3.fromRGB(255, 255, 255)
-                marker.Position = Vector2.new(screen.X, screen.Y)
-                marker.Visible = true
-            elseif marker then
-                marker.Visible = false
+                markerNow = markerNow or newMarker(8)
+                markerNow.Color = onCharacter and Color3.fromRGB(255, 40, 40) or Color3.fromRGB(255, 255, 255)
+                markerNow.Position = Vector2.new(screen.X, screen.Y)
+                markerNow.Visible = true
+            elseif markerNow then
+                markerNow.Visible = false
             end
-        elseif marker then
-            marker.Visible = false
+        elseif markerNow then
+            markerNow.Visible = false
+        end
+
+        if toggles.ProjShowFull and charge < 1 then
+            frameCount += 1
+            if frameCount % 3 == 1 or not fullCache.points then
+                fullCache.points, fullCache.hit, fullCache.onCharacter =
+                    simulate(start, direction, cfg.projSpeed, acceleration, cfg.projRange, character)
+            end
+            drawPath(camera, fullCache.points, faint, orange, 0.35)
+            if fullCache.hit then
+                local screen = camera:WorldToViewportPoint(fullCache.hit.Position)
+                if screen.Z > 0 then
+                    markerFull = markerFull or newMarker(5)
+                    markerFull.Color = fullCache.onCharacter and Color3.fromRGB(255, 40, 40) or orange
+                    markerFull.Transparency = 0.5
+                    markerFull.Position = Vector2.new(screen.X, screen.Y)
+                    markerFull.Visible = true
+                elseif markerFull then
+                    markerFull.Visible = false
+                end
+            elseif markerFull then
+                markerFull.Visible = false
+            end
+        else
+            for _, line in ipairs(faint) do line.Visible = false end
+            if markerFull then markerFull.Visible = false end
         end
     end))
 
     ESPX.restoreProjectile = function()
-        for _, line in ipairs(segments) do pcall(function() line:Remove() end) end
-        segments = {}
-        if marker then
-            pcall(function() marker:Remove() end)
-            marker = nil
+        for _, pool in ipairs({solid, faint}) do
+            for _, line in ipairs(pool) do pcall(function() line:Remove() end) end
         end
+        solid, faint = {}, {}
+        for _, marker in ipairs({markerNow or false, markerFull or false}) do
+            if marker then pcall(function() marker:Remove() end) end
+        end
+        markerNow, markerFull = nil, nil
     end
 end
 
