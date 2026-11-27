@@ -57,6 +57,7 @@ local toggles = {
     Ragdoll = false,
     Sit = false,
     Reshade = false,
+    SelfHeadCam = false,
     FreecamTrack = false,
     CleanShot = false,
     HideCursor = false,
@@ -115,6 +116,7 @@ local cfg = {
     rsSkylight = 1, rsReflection = 1, rsClockTime = 14, rsVignette = 0.5,
     menuWidth = 460, menuHeight = 620, menuScale = 1,
     headCamFov = 90, headCamOffset = 0.6, headCamSmooth = 0, headCamMotion = 1,
+    selfCamMotion = 0.6,
     freecamRoll = 0, freecamSmooth = 0, camSlot = 1, barSize = 0.12,
     camFov = 70,
     freecamSpeed = 50,
@@ -233,7 +235,7 @@ local function saveSettings()
         rsClockTime = cfg.rsClockTime, rsVignette = cfg.rsVignette,
         menuWidth = cfg.menuWidth, menuHeight = cfg.menuHeight, menuScale = cfg.menuScale,
         headCamFov = cfg.headCamFov, headCamOffset = cfg.headCamOffset, headCamSmooth = cfg.headCamSmooth,
-        headCamMotion = cfg.headCamMotion,
+        headCamMotion = cfg.headCamMotion, selfCamMotion = cfg.selfCamMotion,
         freecamRoll = cfg.freecamRoll, freecamSmooth = cfg.freecamSmooth, camSlot = cfg.camSlot, barSize = cfg.barSize,
         camFov = cfg.camFov,
         freecamSpeed = cfg.freecamSpeed,
@@ -602,7 +604,7 @@ footerLeft.BackgroundTransparency = 1
 footerLeft.Position = UDim2.new(0, 10, 0, 1)
 footerLeft.Size = UDim2.new(0.6, 0, 1, -1)
 footerLeft.Font = Enum.Font.Code
-footerLeft.Text = "NETRUNNER  ▸  " .. string.upper(lplr.Name) .. "  •  BUILD: SPEAR-CHARGE"
+footerLeft.Text = "NETRUNNER  ▸  " .. string.upper(lplr.Name) .. "  •  BUILD: SELF-HEADCAM"
 footerLeft.TextColor3 = C.muted
 footerLeft.TextSize = 9
 footerLeft.TextXAlignment = Enum.TextXAlignment.Left
@@ -1401,6 +1403,9 @@ do
             state.hidden[item] = nil
         end
     end
+
+    ESPX.headHideParts = hideHeadParts
+    ESPX.headRestoreParts = restoreHidden
 
     function ESPX.stopHeadCam()
         local state = ESPX.headCam
@@ -2284,6 +2289,8 @@ createSlider("Camera Slot", 1, 5, cfg.camSlot, function(v) cfg.camSlot = v end, 
 createActionButton("Save Camera Slot", function() return ESPX.saveCameraSlot(math.floor(cfg.camSlot + 0.5)) end)
 createActionButton("Go To Camera Slot", function() return ESPX.loadCameraSlot(math.floor(cfg.camSlot + 0.5)) end)
 createSection("[ CAMERA ]")
+createToggle("My Head Cam", "SelfHeadCam")
+createSlider("My Head Cam Motion", 0, 2, cfg.selfCamMotion, function(v) cfg.selfCamMotion = v end, "selfCamMotion", 0.05)
 createToggle("Custom FOV", "CustomFOV")
 createSlider("Camera FOV", 30, 120, cfg.camFov, function(v) cfg.camFov = v end, "camFov")
 createSection("[ INTERFACE ]")
@@ -2814,6 +2821,133 @@ function ESPX.dumpVeilSpear()
     return "[" .. #lines .. " LINES]"
 end
 
+function ESPX.recordSkillCheck()
+    if ESPX.recordingSkill then error("Already recording") end
+    local playerGui = lplr:FindFirstChildOfClass("PlayerGui")
+    if not playerGui then error("PlayerGui not found") end
+    ESPX.recordingSkill = true
+    local DURATION = 20
+    local startTime = os.clock()
+    local records, order, events = {}, {}, {}
+
+    local function inSkillGui(item)
+        local node = item
+        while node and node ~= playerGui do
+            if node:IsA("ScreenGui") and string.find(string.lower(node.Name), "skill", 1, true) then return true end
+            node = node.Parent
+        end
+        return false
+    end
+
+    local function describeStatic(item)
+        local extra = ""
+        pcall(function() if item:IsA("ImageLabel") or item:IsA("ImageButton") then extra = extra .. " image=" .. tostring(item.Image) end end)
+        pcall(function() if item:IsA("TextLabel") or item:IsA("TextButton") then extra = extra .. " text=" .. tostring(item.Text) end end)
+        pcall(function() extra = extra .. " bg=" .. tostring(item.BackgroundColor3) .. " bgT=" .. tostring(item.BackgroundTransparency) end)
+        pcall(function() if item:IsA("ImageLabel") or item:IsA("ImageButton") then extra = extra .. " imgColor=" .. tostring(item.ImageColor3) end end)
+        pcall(function() extra = extra .. " anchor=" .. tostring(item.AnchorPoint) .. " z=" .. tostring(item.ZIndex) end)
+        return extra
+    end
+
+    local function track(item)
+        if records[item] or not item:IsA("GuiObject") then return end
+        local record = {
+            item = item, path = item:GetFullName(), class = item.ClassName,
+            created = os.clock() - startTime, destroyed = nil, samples = 0,
+            rotation = {}, position = {}, size = {}, visibleChanges = 0, lastVisible = nil,
+            static = describeStatic(item),
+        }
+        records[item] = record
+        order[#order + 1] = record
+        events[#events + 1] = string.format("%.2fs  appeared  %s [%s]", record.created, record.path, record.class)
+    end
+
+    for _, item in ipairs(playerGui:GetDescendants()) do
+        if inSkillGui(item) then track(item) end
+    end
+    local added = playerGui.DescendantAdded:Connect(function(item)
+        if inSkillGui(item) then track(item) end
+    end)
+
+    local function update(range, value)
+        if range.first == nil then range.first = value end
+        range.last = value
+        if range.min == nil or value < range.min then range.min = value end
+        if range.max == nil or value > range.max then range.max = value end
+    end
+
+    local beat = rs.Heartbeat:Connect(function()
+        local now = os.clock() - startTime
+        for _, record in ipairs(order) do
+            local item = record.item
+            if item.Parent then
+                record.samples += 1
+                pcall(function()
+                    update(record.rotation, item.Rotation)
+                    update(record.position, item.AbsolutePosition.X)
+                    update(record.size, item.AbsoluteSize.X)
+                    local visible = item.Visible
+                    if record.lastVisible ~= nil and visible ~= record.lastVisible then
+                        record.visibleChanges += 1
+                        events[#events + 1] = string.format("%.2fs  %s  %s", now, visible and "shown " or "hidden", record.path)
+                    end
+                    record.lastVisible = visible
+                end)
+            elseif not record.destroyed then
+                record.destroyed = now
+                events[#events + 1] = string.format("%.2fs  removed   %s", now, record.path)
+            end
+        end
+    end)
+
+    task.spawn(function()
+        task.wait(DURATION)
+        added:Disconnect()
+        beat:Disconnect()
+        ESPX.recordingSkill = false
+
+        local lines = {"Objects watched: " .. #order, ""}
+        lines[#lines + 1] = "== EVENTS =="
+        for index, text in ipairs(events) do
+            if index > 150 then lines[#lines + 1] = "... (more events not shown)"; break end
+            lines[#lines + 1] = text
+        end
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = "== OBJECTS THAT MOVED / ROTATED / RESIZED =="
+        local moved, still = {}, {}
+        for _, record in ipairs(order) do
+            local rotated = record.rotation.min and (record.rotation.max - record.rotation.min) > 0.5
+            local shifted = record.position.min and (record.position.max - record.position.min) > 1
+            local resized = record.size.min and (record.size.max - record.size.min) > 1
+            if rotated or shifted or resized then moved[#moved + 1] = record else still[#still + 1] = record end
+        end
+        for index, record in ipairs(moved) do
+            if index > 40 then lines[#lines + 1] = "... (more not shown)"; break end
+            lines[#lines + 1] = record.path .. " [" .. record.class .. "]"
+            lines[#lines + 1] = string.format("  rotation: first %.1f  last %.1f  min %.1f  max %.1f",
+                record.rotation.first or 0, record.rotation.last or 0, record.rotation.min or 0, record.rotation.max or 0)
+            lines[#lines + 1] = string.format("  x: first %.1f  last %.1f   width: first %.1f  last %.1f   samples %d",
+                record.position.first or 0, record.position.last or 0, record.size.first or 0, record.size.last or 0, record.samples)
+            lines[#lines + 1] = string.format("  lived %.2fs - %s   visible changes: %d",
+                record.created, record.destroyed and string.format("%.2fs", record.destroyed) or "still there", record.visibleChanges)
+            lines[#lines + 1] = "  " .. record.static
+        end
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = "== OBJECTS THAT STAYED STILL =="
+        for index, record in ipairs(still) do
+            if index > 40 then lines[#lines + 1] = "... (more not shown)"; break end
+            lines[#lines + 1] = record.path .. " [" .. record.class .. "]  rot=" .. string.format("%.1f", record.rotation.first or 0)
+                .. "  visibleChanges=" .. record.visibleChanges .. record.static
+        end
+
+        local text = table.concat(lines, "\n")
+        print(text)
+        local copyFn = setclipboard or toclipboard
+        if type(copyFn) == "function" then pcall(copyFn, text) end
+    end)
+    return "[RECORDING " .. DURATION .. "s - START A SKILL CHECK]"
+end
+
 function ESPX.recordProjectiles()
     if ESPX.recordingProjectiles then error("Already recording") end
     ESPX.recordingProjectiles = true
@@ -2927,6 +3061,7 @@ createSection("[ DEBUG ]")
 createActionButton("Dump Killer Info", function() return ESPX.dumpKillerInfo() end)
 createActionButton("Dump Veil Spear", function() return ESPX.dumpVeilSpear() end)
 createActionButton("Record Projectile (10s)", function() return ESPX.recordProjectiles() end)
+createActionButton("Record Skill Check (20s)", function() return ESPX.recordSkillCheck() end)
 
 do
     local bindsFile = "HRSH_MenuBinds.json"
@@ -4869,6 +5004,7 @@ do
         local active = toggles.GunFOV
             and not toggles.Freecam
             and not spectateTargetPlayer
+            and not toggles.SelfHeadCam
             and holdingGun()
             and not uis:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
         if active then
@@ -5491,6 +5627,95 @@ do
 end
 
 do
+    local state = nil
+
+    local function release()
+        if not state then return end
+        local saved = state
+        state = nil
+        if ESPX.headRestoreParts then ESPX.headRestoreParts(saved) end
+        pcall(function() lplr.CameraMode = saved.cameraMode end)
+        local camera = ws.CurrentCamera
+        if camera and saved.fov then camera.FieldOfView = saved.fov end
+    end
+
+    rs:BindToRenderStep("HRSH_SelfHeadCam", Enum.RenderPriority.Last.Value, function(dt)
+        if terminated then return end
+        local camera = ws.CurrentCamera
+        local character = lplr.Character
+        local head = character and character:FindFirstChild("Head")
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        local active = toggles.SelfHeadCam and camera ~= nil and head ~= nil and humanoid ~= nil and root ~= nil
+            and humanoid.Health > 0 and not toggles.Freecam and not spectateTargetPlayer
+        if not active then
+            release()
+            return
+        end
+
+        if not state then
+            state = {
+                hidden = {}, character = nil, cameraMode = lplr.CameraMode, fov = camera.FieldOfView,
+                lastYaw = nil, rate = 0, phase = 0,
+            }
+        end
+
+        local wanted = main.Visible and Enum.CameraMode.Classic or Enum.CameraMode.LockFirstPerson
+        if lplr.CameraMode ~= wanted then lplr.CameraMode = wanted end
+
+        if state.character ~= character then
+            if ESPX.headRestoreParts then ESPX.headRestoreParts(state) end
+            state.character = character
+            state.lastYaw, state.rate, state.phase = nil, 0, 0
+        end
+        if ESPX.headHideParts then ESPX.headHideParts(state, character, head) end
+
+        local current = camera.CFrame
+        local rotation = current - current.Position
+        local eye = (head.CFrame * CFrame.new(0, 0.15, -cfg.headCamOffset)).Position
+
+        local motion = cfg.selfCamMotion
+        local offset = Vector3.zero
+        local angles = CFrame.new()
+        if motion > 0 then
+            local velocity = root.AssemblyLinearVelocity
+            local flatVelocity = Vector3.new(velocity.X, 0, velocity.Z)
+            local speed = math.min(flatVelocity.Magnitude, 40)
+            local look = rotation.LookVector
+            local yaw = math.atan2(-look.X, -look.Z)
+            local step = math.max(dt, 1e-3)
+            if state.lastYaw then
+                local delta = (yaw - state.lastYaw + math.pi) % (2 * math.pi) - math.pi
+                local rate = math.clamp(delta / step, -12, 12)
+                state.rate = state.rate + (rate - state.rate) * math.min(1, dt * 10)
+            end
+            state.lastYaw = yaw
+
+            local walking = math.clamp(speed / 14, 0, 1)
+            state.phase += dt * speed * 0.9
+            local now = os.clock()
+            local bobY = math.sin(state.phase * 2) * 0.07 * walking
+            local sway = math.sin(state.phase) * math.rad(1.2) * walking
+            local nod = math.sin(state.phase * 2 + 0.6) * math.rad(0.9) * walking
+            local breatheP = math.sin(now * 1.3) * math.rad(0.35)
+            local breatheR = math.sin(now * 0.8 + 1) * math.rad(0.25)
+            local turnLean = math.clamp(state.rate * 0.03, -math.rad(5), math.rad(5))
+            local strafeLean = -math.clamp(flatVelocity:Dot(rotation.RightVector) * 0.003, -math.rad(4), math.rad(4))
+            offset = Vector3.new(0, bobY * motion, 0)
+            angles = CFrame.Angles((nod + breatheP) * motion, 0, (turnLean + strafeLean + sway + breatheR) * motion)
+        end
+
+        camera.CFrame = CFrame.new(eye + offset) * rotation * angles
+        camera.FieldOfView = cfg.headCamFov
+    end)
+
+    ESPX.restoreSelfHeadCam = function()
+        pcall(function() rs:UnbindFromRenderStep("HRSH_SelfHeadCam") end)
+        release()
+    end
+end
+
+do
     local CLEAN_KEYS = {
         "ESP", "EnemyHP", "PlayerESP", "SelfHP", "ItemESP", "GeneratorESP",
         "Crosshair", "HeadArrow", "ViewLine", "HitboxExtender",
@@ -6078,6 +6303,7 @@ do
         pcall(ESPX.restoreReshade)
         pcall(ESPX.restorePhoto)
         pcall(ESPX.restoreProjectile)
+        pcall(ESPX.restoreSelfHeadCam)
         pcall(ESPX.stopFreecam)
         pcall(ESPX.clearViewLines)
         pcall(ESPX.restoreHitboxes)
