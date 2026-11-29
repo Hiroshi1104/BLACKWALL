@@ -604,7 +604,7 @@ footerLeft.BackgroundTransparency = 1
 footerLeft.Position = UDim2.new(0, 10, 0, 1)
 footerLeft.Size = UDim2.new(0.6, 0, 1, -1)
 footerLeft.Font = Enum.Font.Code
-footerLeft.Text = "NETRUNNER  ▸  " .. string.upper(lplr.Name) .. "  •  BUILD: SELF-HEADCAM"
+footerLeft.Text = "NETRUNNER  ▸  " .. string.upper(lplr.Name) .. "  •  BUILD: SKILLCHECK-TIMELINE"
 footerLeft.TextColor3 = C.muted
 footerLeft.TextSize = 9
 footerLeft.TextXAlignment = Enum.TextXAlignment.Left
@@ -2821,131 +2821,130 @@ function ESPX.dumpVeilSpear()
     return "[" .. #lines .. " LINES]"
 end
 
-function ESPX.recordSkillCheck()
+function ESPX.recordSkillTimeline()
     if ESPX.recordingSkill then error("Already recording") end
     local playerGui = lplr:FindFirstChildOfClass("PlayerGui")
     if not playerGui then error("PlayerGui not found") end
     ESPX.recordingSkill = true
-    local DURATION = 20
+    local DURATION = 25
     local startTime = os.clock()
-    local records, order, events = {}, {}, {}
+    local checks = {}
+    local current = nil
 
-    local function inSkillGui(item)
-        local node = item
-        while node and node ~= playerGui do
-            if node:IsA("ScreenGui") and string.find(string.lower(node.Name), "skill", 1, true) then return true end
-            node = node.Parent
-        end
-        return false
-    end
-
-    local function describeStatic(item)
-        local extra = ""
-        pcall(function() if item:IsA("ImageLabel") or item:IsA("ImageButton") then extra = extra .. " image=" .. tostring(item.Image) end end)
-        pcall(function() if item:IsA("TextLabel") or item:IsA("TextButton") then extra = extra .. " text=" .. tostring(item.Text) end end)
-        pcall(function() extra = extra .. " bg=" .. tostring(item.BackgroundColor3) .. " bgT=" .. tostring(item.BackgroundTransparency) end)
-        pcall(function() if item:IsA("ImageLabel") or item:IsA("ImageButton") then extra = extra .. " imgColor=" .. tostring(item.ImageColor3) end end)
-        pcall(function() extra = extra .. " anchor=" .. tostring(item.AnchorPoint) .. " z=" .. tostring(item.ZIndex) end)
-        return extra
-    end
-
-    local function track(item)
-        if records[item] or not item:IsA("GuiObject") then return end
-        local record = {
-            item = item, path = item:GetFullName(), class = item.ClassName,
-            created = os.clock() - startTime, destroyed = nil, samples = 0,
-            rotation = {}, position = {}, size = {}, visibleChanges = 0, lastVisible = nil,
-            static = describeStatic(item),
-        }
-        records[item] = record
-        order[#order + 1] = record
-        events[#events + 1] = string.format("%.2fs  appeared  %s [%s]", record.created, record.path, record.class)
-    end
-
-    for _, item in ipairs(playerGui:GetDescendants()) do
-        if inSkillGui(item) then track(item) end
-    end
-    local added = playerGui.DescendantAdded:Connect(function(item)
-        if inSkillGui(item) then track(item) end
-    end)
-
-    local function update(range, value)
-        if range.first == nil then range.first = value end
-        range.last = value
-        if range.min == nil or value < range.min then range.min = value end
-        if range.max == nil or value > range.max then range.max = value end
-    end
-
-    local beat = rs.Heartbeat:Connect(function()
-        local now = os.clock() - startTime
-        for _, record in ipairs(order) do
-            local item = record.item
-            if item.Parent then
-                record.samples += 1
-                pcall(function()
-                    update(record.rotation, item.Rotation)
-                    update(record.position, item.AbsolutePosition.X)
-                    update(record.size, item.AbsoluteSize.X)
-                    local visible = item.Visible
-                    if record.lastVisible ~= nil and visible ~= record.lastVisible then
-                        record.visibleChanges += 1
-                        events[#events + 1] = string.format("%.2fs  %s  %s", now, visible and "shown " or "hidden", record.path)
-                    end
-                    record.lastVisible = visible
-                end)
-            elseif not record.destroyed then
-                record.destroyed = now
-                events[#events + 1] = string.format("%.2fs  removed   %s", now, record.path)
+    local function visibleCheck()
+        for _, gui in ipairs(playerGui:GetChildren()) do
+            if gui:IsA("ScreenGui") and string.find(string.lower(gui.Name), "skillcheck", 1, true) then
+                local check = gui:FindFirstChild("Check")
+                if check and check:IsA("GuiObject") and check.Visible then return check end
             end
         end
+        return nil
+    end
+
+    local function snapshot(check)
+        local snap = {t = os.clock() - startTime}
+        local function grab(name)
+            local object = check:FindFirstChild(name)
+            if not object then return end
+            pcall(function()
+                snap[name] = {
+                    rot = object.Rotation, visible = object.Visible,
+                    color = tostring(object.ImageColor3), transparency = object.ImageTransparency,
+                }
+            end)
+        end
+        for _, name in ipairs({"Line", "Goal", "TrapGoal", "TrapPerfect"}) do grab(name) end
+        return snap
+    end
+
+    local function signature(snap)
+        local parts = {}
+        for _, name in ipairs({"Goal", "TrapGoal", "TrapPerfect", "Line"}) do
+            local entry = snap[name]
+            if entry then
+                parts[#parts + 1] = name .. ":" .. tostring(entry.visible) .. entry.color .. string.format("%.2f", entry.transparency)
+            end
+        end
+        return table.concat(parts, "|")
+    end
+
+    local beat = rs.RenderStepped:Connect(function()
+        local check = visibleCheck()
+        local now = os.clock() - startTime
+        if check and not current then
+            current = {t0 = now, frames = {}, presses = {}}
+            checks[#checks + 1] = current
+        elseif not check and current then
+            current.t1 = now
+            current = nil
+        end
+        if check and current and #current.frames < 400 then
+            current.frames[#current.frames + 1] = snapshot(check)
+        end
+    end)
+
+    local inputConnection = uis.InputBegan:Connect(function(input)
+        if not current then return end
+        local check = visibleCheck()
+        if not check then return end
+        local snap = snapshot(check)
+        local name = input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode.Name or input.UserInputType.Name
+        current.presses[#current.presses + 1] = {name = name, snap = snap}
     end)
 
     task.spawn(function()
         task.wait(DURATION)
-        added:Disconnect()
         beat:Disconnect()
+        inputConnection:Disconnect()
         ESPX.recordingSkill = false
+        if current then current.t1 = os.clock() - startTime end
 
-        local lines = {"Objects watched: " .. #order, ""}
-        lines[#lines + 1] = "== EVENTS =="
-        for index, text in ipairs(events) do
-            if index > 150 then lines[#lines + 1] = "... (more events not shown)"; break end
-            lines[#lines + 1] = text
+        local lines = {"Skill checks seen: " .. #checks, ""}
+        for index, check in ipairs(checks) do
+            local frames = check.frames
+            local first, last = frames[1], frames[#frames]
+            lines[#lines + 1] = string.format("== SKILL CHECK #%d  shown %.2fs  hidden %s  (%d frames) ==", index, check.t0,
+                check.t1 and string.format("%.2fs", check.t1) or "-", #frames)
+            if first and last then
+                local line0, line1 = first.Line and first.Line.rot or 0, last.Line and last.Line.rot or 0
+                local duration = last.t - first.t
+                lines[#lines + 1] = string.format("goal rotation: %.1f   (first frame)  %.1f (last frame)",
+                    first.Goal and first.Goal.rot or 0, last.Goal and last.Goal.rot or 0)
+                lines[#lines + 1] = string.format("trap goal: %s   trap perfect: %s",
+                    first.TrapGoal and string.format("rot %.1f visible %s", first.TrapGoal.rot, tostring(first.TrapGoal.visible)) or "-",
+                    first.TrapPerfect and string.format("rot %.1f visible %s", first.TrapPerfect.rot, tostring(first.TrapPerfect.visible)) or "-")
+                lines[#lines + 1] = string.format("needle: %.1f -> %.1f over %.2fs  (about %.0f degrees per second)",
+                    line0, line1, duration, duration > 0 and (line1 - line0) / duration or 0)
+            end
+            for _, press in ipairs(check.presses) do
+                local snap = press.snap
+                local line = snap.Line and snap.Line.rot or 0
+                local goal = snap.Goal and snap.Goal.rot or 0
+                lines[#lines + 1] = string.format("PRESS %s at %.2fs   needle %.1f   goal %.1f   needle minus goal %.1f",
+                    press.name, snap.t, line, goal, line - goal)
+            end
+            local lastSignature = nil
+            lines[#lines + 1] = "timeline (time, needle rotation, goal rotation):"
+            for frameIndex, frame in ipairs(frames) do
+                local signatureNow = signature(frame)
+                local changed = lastSignature ~= nil and signatureNow ~= lastSignature
+                if changed or frameIndex % 4 == 1 or frameIndex == #frames then
+                    lines[#lines + 1] = string.format("  %.2f  needle %.1f  goal %.1f%s", frame.t,
+                        frame.Line and frame.Line.rot or 0, frame.Goal and frame.Goal.rot or 0,
+                        changed and ("   CHANGED: " .. signatureNow) or "")
+                end
+                lastSignature = signatureNow
+            end
+            lines[#lines + 1] = ""
         end
-        lines[#lines + 1] = ""
-        lines[#lines + 1] = "== OBJECTS THAT MOVED / ROTATED / RESIZED =="
-        local moved, still = {}, {}
-        for _, record in ipairs(order) do
-            local rotated = record.rotation.min and (record.rotation.max - record.rotation.min) > 0.5
-            local shifted = record.position.min and (record.position.max - record.position.min) > 1
-            local resized = record.size.min and (record.size.max - record.size.min) > 1
-            if rotated or shifted or resized then moved[#moved + 1] = record else still[#still + 1] = record end
-        end
-        for index, record in ipairs(moved) do
-            if index > 40 then lines[#lines + 1] = "... (more not shown)"; break end
-            lines[#lines + 1] = record.path .. " [" .. record.class .. "]"
-            lines[#lines + 1] = string.format("  rotation: first %.1f  last %.1f  min %.1f  max %.1f",
-                record.rotation.first or 0, record.rotation.last or 0, record.rotation.min or 0, record.rotation.max or 0)
-            lines[#lines + 1] = string.format("  x: first %.1f  last %.1f   width: first %.1f  last %.1f   samples %d",
-                record.position.first or 0, record.position.last or 0, record.size.first or 0, record.size.last or 0, record.samples)
-            lines[#lines + 1] = string.format("  lived %.2fs - %s   visible changes: %d",
-                record.created, record.destroyed and string.format("%.2fs", record.destroyed) or "still there", record.visibleChanges)
-            lines[#lines + 1] = "  " .. record.static
-        end
-        lines[#lines + 1] = ""
-        lines[#lines + 1] = "== OBJECTS THAT STAYED STILL =="
-        for index, record in ipairs(still) do
-            if index > 40 then lines[#lines + 1] = "... (more not shown)"; break end
-            lines[#lines + 1] = record.path .. " [" .. record.class .. "]  rot=" .. string.format("%.1f", record.rotation.first or 0)
-                .. "  visibleChanges=" .. record.visibleChanges .. record.static
-        end
+        if #checks == 0 then lines[#lines + 1] = "No skill check was seen while recording." end
 
         local text = table.concat(lines, "\n")
         print(text)
         local copyFn = setclipboard or toclipboard
         if type(copyFn) == "function" then pcall(copyFn, text) end
     end)
-    return "[RECORDING " .. DURATION .. "s - START A SKILL CHECK]"
+    return "[RECORDING " .. DURATION .. "s - DO SKILL CHECKS]"
 end
 
 function ESPX.recordProjectiles()
@@ -3061,7 +3060,7 @@ createSection("[ DEBUG ]")
 createActionButton("Dump Killer Info", function() return ESPX.dumpKillerInfo() end)
 createActionButton("Dump Veil Spear", function() return ESPX.dumpVeilSpear() end)
 createActionButton("Record Projectile (10s)", function() return ESPX.recordProjectiles() end)
-createActionButton("Record Skill Check (20s)", function() return ESPX.recordSkillCheck() end)
+createActionButton("Record Skill Check (25s)", function() return ESPX.recordSkillTimeline() end)
 
 do
     local bindsFile = "HRSH_MenuBinds.json"
