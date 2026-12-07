@@ -604,7 +604,7 @@ footerLeft.BackgroundTransparency = 1
 footerLeft.Position = UDim2.new(0, 10, 0, 1)
 footerLeft.Size = UDim2.new(0.6, 0, 1, -1)
 footerLeft.Font = Enum.Font.Code
-footerLeft.Text = "NETRUNNER  ▸  " .. string.upper(lplr.Name) .. "  •  BUILD: SKILLCHECK-TIMELINE"
+footerLeft.Text = "NETRUNNER  ▸  " .. string.upper(lplr.Name) .. "  •  BUILD: PRESETS"
 footerLeft.TextColor3 = C.muted
 footerLeft.TextSize = 9
 footerLeft.TextXAlignment = Enum.TextXAlignment.Left
@@ -2325,7 +2325,7 @@ setTab("Shader")
 createSection("[ RESHADE ]")
 createToggle("Reshade", "Reshade")
 createToggle("Disable Game Effects", "RsClean")
-createSection("[ PRESETS ]")
+createSection("[ LOOK PRESETS ]")
 createActionButton("Cinematic", function() ESPX.applyShaderPreset("Cinematic") end)
 createActionButton("Warm Sunset", function() ESPX.applyShaderPreset("Warm Sunset") end)
 createActionButton("Cold Night", function() ESPX.applyShaderPreset("Cold Night") end)
@@ -2487,6 +2487,233 @@ createActionButton("Reset to Defaults", function()
     ESPX.resetToDefaults()
     return "[RESET]"
 end)
+
+do
+    local presetsFile = "HRSH_Presets.json"
+    local SKIP_TOGGLES = {
+        Freecam = true, RemoveUI = true, Ragdoll = true, Sit = true, FreezePose = true,
+        CleanShot = true, HideCursor = true, SelfHeadCam = true,
+    }
+    local SKIP_CFG = {menuWidth = true, menuHeight = true, menuScale = true}
+    ESPX.presets = {}
+    ESPX.selectedPreset = nil
+
+    local function savePresetFile()
+        if terminated or type(writefile) ~= "function" then return false end
+        local ok = pcall(function() writefile(presetsFile, HttpService:JSONEncode({presets = ESPX.presets})) end)
+        return ok
+    end
+
+    local function loadPresetFile()
+        if type(isfile) ~= "function" or type(readfile) ~= "function" then return end
+        local ok, exists = pcall(isfile, presetsFile)
+        if not (ok and exists) then return end
+        local readOk, raw = pcall(readfile, presetsFile)
+        if not (readOk and type(raw) == "string") then return end
+        local decodeOk, data = pcall(function() return HttpService:JSONDecode(raw) end)
+        if decodeOk and type(data) == "table" and type(data.presets) == "table" then
+            for name, preset in pairs(data.presets) do
+                if type(name) == "string" and type(preset) == "table" then ESPX.presets[name] = preset end
+            end
+        end
+    end
+
+    local function capturePreset()
+        local data = {toggles = {}, cfg = {}, saved = os.time()}
+        for _, entry in ipairs(ESPX.toggleList) do
+            if not SKIP_TOGGLES[entry.key] then data.toggles[entry.key] = toggles[entry.key] == true end
+        end
+        for key, value in pairs(cfg) do
+            if type(value) == "number" and not SKIP_CFG[key] then data.cfg[key] = value end
+        end
+        data.flySpeed = flySpeed
+        return data
+    end
+
+    local function applyPreset(data)
+        local function setNumber(key, value)
+            for _, slider in ipairs(ESPX.sliders) do
+                if slider.key == key then
+                    slider.set(value)
+                    return
+                end
+            end
+            if cfg[key] ~= nil then cfg[key] = value end
+        end
+        for key, value in pairs(data.cfg or {}) do
+            if type(cfg[key]) == "number" and type(value) == "number" and not SKIP_CFG[key] then setNumber(key, value) end
+        end
+        if type(data.flySpeed) == "number" then setNumber("flySpeed", data.flySpeed) end
+        for key, value in pairs(data.toggles or {}) do
+            if ESPX.toggleFlips[key] and not SKIP_TOGGLES[key] and type(value) == "boolean" then
+                if (toggles[key] == true) ~= value then
+                    toggles[key] = value
+                    if ESPX.togglePaints[key] then ESPX.togglePaints[key]() end
+                    if key == "ESP" and not value then
+                        for _, item in ipairs(ws:GetDescendants()) do
+                            if item.Name == "NPCHighlight" then item:Destroy() end
+                        end
+                    end
+                end
+            end
+        end
+        saveSettings()
+    end
+
+    createSection("[ MY PRESETS ]")
+    local status = Instance.new("TextLabel")
+    status.Parent = scroll
+    status.BackgroundTransparency = 1
+    status.Size = UDim2.new(1, -20, 0, 20)
+    status.AutomaticSize = Enum.AutomaticSize.Y
+    status.Font = Enum.Font.Code
+    status.Text = "Type a name, then press Save Preset."
+    status.TextColor3 = C.muted
+    status.TextSize = 11
+    status.TextWrapped = true
+    status.TextXAlignment = Enum.TextXAlignment.Left
+    status.ZIndex = 7
+
+    local nameRow = Instance.new("Frame")
+    nameRow.Parent = scroll
+    nameRow.BackgroundColor3 = C.panel
+    nameRow.BorderSizePixel = 0
+    nameRow.Size = UDim2.new(1, -20, 0, 34)
+    nameRow.ZIndex = 7
+    stroke(nameRow, C.outline, 0.15, 1)
+    local nameBox = Instance.new("TextBox")
+    nameBox.Parent = nameRow
+    nameBox.BackgroundColor3 = C.bg
+    nameBox.BorderSizePixel = 0
+    nameBox.Position = UDim2.new(0, 8, 0, 5)
+    nameBox.Size = UDim2.new(1, -16, 0, 24)
+    nameBox.Font = Enum.Font.Code
+    nameBox.Text = ""
+    nameBox.PlaceholderText = "preset name"
+    nameBox.PlaceholderColor3 = C.muted
+    nameBox.TextColor3 = C.text
+    nameBox.TextSize = 12
+    nameBox.TextXAlignment = Enum.TextXAlignment.Left
+    nameBox.ClearTextOnFocus = false
+    nameBox.ZIndex = 8
+    stroke(nameBox, C.outline, 0.2, 1)
+
+    local listHolder
+    local refreshList
+
+    local function trimmedName()
+        local name = string.gsub(nameBox.Text, "^%s+", "")
+        name = string.gsub(name, "%s+$", "")
+        return string.sub(name, 1, 32)
+    end
+
+    createActionButton("Save Preset", function()
+        local name = trimmedName()
+        if name == "" then error("Type a preset name first") end
+        local count = 0
+        for _ in pairs(ESPX.presets) do count += 1 end
+        if count >= 60 and not ESPX.presets[name] then error("Too many presets - delete one first") end
+        ESPX.presets[name] = capturePreset()
+        ESPX.selectedPreset = name
+        local saved = savePresetFile()
+        refreshList()
+        status.Text = saved and ("Saved preset: " .. name)
+            or ("Saved preset: " .. name .. "  (your executor cannot write files, so it lasts until you close the game)")
+        return "[SAVED]"
+    end)
+    createActionButton("Load Preset", function()
+        local name = trimmedName()
+        local preset = ESPX.presets[name]
+        if not preset then error("No preset with that name - pick one from the list") end
+        applyPreset(preset)
+        ESPX.selectedPreset = name
+        refreshList()
+        status.Text = "Loaded preset: " .. name
+        return "[LOADED]"
+    end)
+    createActionButton("Delete Preset", function()
+        local name = trimmedName()
+        if not ESPX.presets[name] then error("No preset with that name - pick one from the list") end
+        ESPX.presets[name] = nil
+        if ESPX.selectedPreset == name then ESPX.selectedPreset = nil end
+        savePresetFile()
+        nameBox.Text = ""
+        refreshList()
+        status.Text = "Deleted preset: " .. name
+        return "[DELETED]"
+    end)
+
+    listHolder = Instance.new("ScrollingFrame")
+    listHolder.Name = "PresetList"
+    listHolder.Parent = scroll
+    listHolder.BackgroundColor3 = C.panel
+    listHolder.BorderSizePixel = 0
+    listHolder.Size = UDim2.new(1, -20, 0, 150)
+    listHolder.ScrollBarThickness = 4
+    listHolder.ScrollBarImageColor3 = C.accent
+    listHolder.CanvasSize = UDim2.new(0, 0, 0, 0)
+    listHolder.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    listHolder.ScrollingDirection = Enum.ScrollingDirection.Y
+    listHolder.ZIndex = 7
+    stroke(listHolder, C.outline, 0.12, 1)
+    local listLayout = Instance.new("UIListLayout")
+    listLayout.Parent = listHolder
+    listLayout.Padding = UDim.new(0, 3)
+    listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    local listPadding = Instance.new("UIPadding")
+    listPadding.Parent = listHolder
+    listPadding.PaddingTop = UDim.new(0, 4)
+    listPadding.PaddingLeft = UDim.new(0, 4)
+    listPadding.PaddingRight = UDim.new(0, 8)
+    listPadding.PaddingBottom = UDim.new(0, 4)
+
+    refreshList = function()
+        for _, child in ipairs(listHolder:GetChildren()) do
+            if child:IsA("GuiObject") then child:Destroy() end
+        end
+        local names = {}
+        for name in pairs(ESPX.presets) do names[#names + 1] = name end
+        table.sort(names, function(a, b) return string.lower(a) < string.lower(b) end)
+        if #names == 0 then
+            local empty = Instance.new("TextLabel")
+            empty.Parent = listHolder
+            empty.BackgroundTransparency = 1
+            empty.Size = UDim2.new(1, 0, 0, 26)
+            empty.Font = Enum.Font.Code
+            empty.Text = "NO SAVED PRESETS YET"
+            empty.TextColor3 = C.muted
+            empty.TextSize = 11
+            empty.ZIndex = 9
+            return
+        end
+        for index, name in ipairs(names) do
+            local selected = name == ESPX.selectedPreset
+            local item = Instance.new("TextButton")
+            item.Parent = listHolder
+            item.LayoutOrder = index
+            item.Size = UDim2.new(1, 0, 0, 28)
+            item.BackgroundColor3 = selected and C.panel2 or C.bg
+            item.BorderSizePixel = 0
+            item.AutoButtonColor = false
+            item.Font = Enum.Font.Code
+            local when = ESPX.presets[name].saved
+            item.Text = (selected and ">  " or "   ") .. name .. ((type(when) == "number") and ("   " .. os.date("%d %b %H:%M", when)) or "")
+            item.TextColor3 = selected and C.trueState or C.text
+            item.TextSize = 11
+            item.TextXAlignment = Enum.TextXAlignment.Left
+            item.TextTruncate = Enum.TextTruncate.AtEnd
+            item.ZIndex = 9
+            item.MouseButton1Click:Connect(function()
+                ESPX.selectedPreset = name
+                nameBox.Text = name
+                refreshList()
+            end)
+        end
+    end
+
+    loadPresetFile()
+    refreshList()
+end
 
 function ESPX.httpGet(url)
     local requestFn = (type(request) == "function" and request)
