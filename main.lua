@@ -31,6 +31,12 @@ loadSettings()
 
 local toggles = {
     AimAssist = false,
+    AimHead = true,
+    AimBody = false,
+    AimLegs = false,
+    AimPlayers = false,
+    AimVisCheck = true,
+    AimFov = false,
     ESP = false,
     EnemyHP = false,
     PlayerESP = false,
@@ -88,6 +94,8 @@ local toggles = {
 
 local cfg = {
     aimStrength = 0.5,
+    aimSmooth = 0.35,
+    aimPrediction = 0.055,
     fov = 60,
     targetPart = "Head",
     maxDist = 500,
@@ -213,6 +221,8 @@ local function saveSettings()
 
     local numericCfg = {
         aimStrength = cfg.aimStrength,
+        aimSmooth = cfg.aimSmooth,
+        aimPrediction = cfg.aimPrediction,
         fov = cfg.fov,
         speed = cfg.speed,
         gatherDistance = cfg.gatherDistance,
@@ -604,7 +614,7 @@ footerLeft.BackgroundTransparency = 1
 footerLeft.Position = UDim2.new(0, 10, 0, 1)
 footerLeft.Size = UDim2.new(0.6, 0, 1, -1)
 footerLeft.Font = Enum.Font.Code
-footerLeft.Text = "NETRUNNER  ▸  " .. string.upper(lplr.Name) .. "  •  BUILD: PRESETS"
+footerLeft.Text = "NETRUNNER  ▸  " .. string.upper(lplr.Name) .. "  •  BUILD: AIM-UPGRADE"
 footerLeft.TextColor3 = C.muted
 footerLeft.TextSize = 9
 footerLeft.TextXAlignment = Enum.TextXAlignment.Left
@@ -1115,8 +1125,17 @@ createToggle("Instant Interact", "InstantInteract")
 createToggle("Anti AFK", "AntiAFK")
 createToggle("Del Corpses", "DelCorpses")
 createToggle("Gather NPCs", "GatherNPCs")
+createSection("[ AIM TARGETING ]")
+createToggle("Aim Head", "AimHead")
+createToggle("Aim Body", "AimBody")
+createToggle("Aim Legs", "AimLegs")
+createToggle("Target Players", "AimPlayers")
+createToggle("Visibility Check", "AimVisCheck")
+createToggle("Show Aim FOV", "AimFov")
 createSection("[ AIM SETTINGS ]")
 createSlider("Aim Strength", 0.01, 1.0, cfg.aimStrength, function(v) cfg.aimStrength = v end, "aimStrength")
+createSlider("Aim Smoothness", 0, 0.98, cfg.aimSmooth, function(v) cfg.aimSmooth = v end, "aimSmooth", 0.01)
+createSlider("Aim Prediction (s)", 0, 0.3, cfg.aimPrediction, function(v) cfg.aimPrediction = v end, "aimPrediction", 0.005)
 createSlider("FOV", 10, 300, cfg.fov, function(v) cfg.fov = v end, "fov")
 createSlider("Gather Distance", 1, 30, cfg.gatherDistance, function(v) cfg.gatherDistance = v end, "gatherDistance")
 createSection("[ HITBOX EXTENDER ]")
@@ -4336,6 +4355,64 @@ task.spawn(function()
     end
 end)
 
+function ESPX.aimPartsFor(model)
+    local parts = {}
+    if toggles.AimHead then
+        local part = model:FindFirstChild("Head", true)
+        if part and part:IsA("BasePart") then parts[#parts + 1] = part end
+    end
+    if toggles.AimBody then
+        local part = model:FindFirstChild("UpperTorso", true) or model:FindFirstChild("Torso", true)
+            or model:FindFirstChild("HumanoidRootPart", true)
+        if part and part:IsA("BasePart") then parts[#parts + 1] = part end
+    end
+    if toggles.AimLegs then
+        for _, name in ipairs({"LeftUpperLeg", "RightUpperLeg", "Left Leg", "Right Leg"}) do
+            local part = model:FindFirstChild(name, true)
+            if part and part:IsA("BasePart") then parts[#parts + 1] = part end
+        end
+    end
+    if #parts == 0 and string.find(string.lower(model.Name), "mi28", 1, true) then
+        local part = model.PrimaryPart or model:FindFirstChild("HumanoidRootPart", true)
+            or model:FindFirstChildWhichIsA("BasePart", true)
+        if part then parts[1] = part end
+    end
+    return parts
+end
+
+function ESPX.aimVisible(part, model)
+    local params = ESPX.aimRayParams
+    if not params then
+        params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        ESPX.aimRayParams = params
+    end
+    local filter = {lplr.Character}
+    local origin = cam.CFrame.Position
+    for _ = 1, 4 do
+        params.FilterDescendantsInstances = filter
+        local result = ws:Raycast(origin, part.Position - origin, params)
+        if not result then return true end
+        local hit = result.Instance
+        if hit:IsDescendantOf(model) then return true end
+        if hit:IsA("Terrain") then return false end
+        local seeThrough = hit.Transparency > 0.8 or not hit.CanCollide
+            or string.find(string.lower(hit.Name), "door", 1, true) ~= nil
+        if not seeThrough then return false end
+        filter[#filter + 1] = hit
+    end
+    return true
+end
+
+ESPX.aimResidual = {x = 0, y = 0}
+ESPX.aimLock = nil
+ESPX.restoreAim = function()
+    if ESPX.fovCircle then
+        pcall(function() ESPX.fovCircle:Remove() end)
+        ESPX.fovCircle = nil
+    end
+end
+
 ESPX.track(rs.RenderStepped:Connect(function(dt)
     if terminated then return end
     local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
@@ -4358,97 +4435,92 @@ ESPX.track(rs.RenderStepped:Connect(function(dt)
         crossOutline.Transparency = opacity
     end
 
+    if toggles.AimFov and toggles.AimAssist then
+        local circle = ESPX.fovCircle
+        if not circle then
+            circle = Drawing.new("Circle")
+            circle.NumSides = 48
+            circle.Thickness = 1
+            circle.Filled = false
+            circle.Color = Color3.fromRGB(255, 255, 255)
+            circle.Transparency = 0.6
+            ESPX.fovCircle = circle
+        end
+        circle.Position = center
+        circle.Radius = cfg.fov
+        circle.Visible = true
+    elseif ESPX.fovCircle then
+        ESPX.fovCircle.Visible = false
+    end
+
     if not toggles.AimAssist then
+        ESPX.aimLock = nil
         return
     end
 
-    local bestTorso = nil
-    local shortest = cfg.fov
-    local ignore = { lplr.Character }
-
-    for _, npc in ipairs(validTargets) do
-        ignore[#ignore + 1] = npc
+    local models = {}
+    for _, npc in ipairs(validTargets) do models[#models + 1] = npc end
+    if toggles.AimPlayers then
+        local myTeam = ESPX.teamKey(lplr)
+        for _, plr in ipairs(plrs:GetPlayers()) do
+            local character = plr.Character
+            local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+            if plr ~= lplr and character and humanoid and humanoid.Health > 0 then
+                local theirTeam = ESPX.teamKey(plr)
+                if not (myTeam and theirTeam and myTeam == theirTeam) then models[#models + 1] = character end
+            end
+        end
     end
 
-    for _, npc in ipairs(validTargets) do
-        local torso = npc:FindFirstChild(cfg.targetPart, true)
-        if not torso and npc.Name:lower():find("mi28", 1, true) then
-            torso = npc.PrimaryPart or npc:FindFirstChild("HumanoidRootPart", true)
-                or npc:FindFirstChildWhichIsA("BasePart", true)
-        end
-        if torso then
-            local sPos, onScreen = cam:WorldToViewportPoint(torso.Position)
+    local bestPart, bestModel, bestScore = nil, nil, math.huge
+    local lock = ESPX.aimLock
+    for _, model in ipairs(models) do
+        for _, part in ipairs(ESPX.aimPartsFor(model)) do
+            local sPos, onScreen = cam:WorldToViewportPoint(part.Position)
             if onScreen then
                 local dist = (Vector2.new(sPos.X, sPos.Y) - center).Magnitude
-                if dist < shortest then
-                    local obscuring = cam:GetPartsObscuringTarget({ torso.Position }, ignore)
-                    local blocked = false
-                    for _, part in ipairs(obscuring) do
-                        local parent = part.Parent
-                        local parentName = parent and parent.Name:lower() or ""
-                        local isDoor = parentName:find("wooden door") or part.Name:lower():find("door")
-                        if isDoor then continue end
-
-                        local isGui = false
-                        local guiCheck = part.Parent
-                        while guiCheck and guiCheck ~= ws do
-                            if guiCheck:IsA("GuiObject") or guiCheck:IsA("BasePlayerGui") or guiCheck:IsA("ScreenGui") then
-                                isGui = true
-                                break
-                            end
-                            guiCheck = guiCheck.Parent
-                        end
-                        if isGui then continue end
-
-                        local ancestor = part.Parent
-                        local inRoom = false
-                        while ancestor and ancestor ~= ws do
-                            local n = ancestor.Name:lower()
-                            if ancestor:IsA("Model") and (n:find("room") or n:find("start") or n:find("bossfight")) then
-                                inRoom = true
-                                break
-                            end
-                            ancestor = ancestor.Parent
-                        end
-
-                        if inRoom then
-                            blocked = true
-                            break
-                        end
-                    end
-                    if not blocked then
-                        bestTorso = torso
-                        shortest = dist
-                    end
+                local score = dist * ((lock == model) and 0.7 or 1)
+                if dist < cfg.fov and score < bestScore
+                    and (not toggles.AimVisCheck or ESPX.aimVisible(part, model)) then
+                    bestPart, bestModel, bestScore = part, model, score
                 end
             end
         end
     end
+    ESPX.aimLock = bestModel
 
-    if bestTorso then
+    if bestPart then
         crossDot.Color = Color3.fromRGB(255, 0, 0)
-        local root = bestTorso.Parent and bestTorso.Parent:FindFirstChild("HumanoidRootPart")
+        local root = bestModel:FindFirstChild("HumanoidRootPart")
         local vel = root and root.AssemblyLinearVelocity or Vector3.zero
-        local pingComp = 0.055
-        local predictedPos = bestTorso.Position + vel * pingComp
+        local predictedPos = bestPart.Position + vel * cfg.aimPrediction
 
         local sPos = cam:WorldToViewportPoint(predictedPos)
         local dx = sPos.X - center.X
         local dy = sPos.Y - center.Y
-        local dist2D = math.sqrt(dx * dx + dy * dy)
 
-        if dist2D > 0.5 then
-            local distScale = math.clamp(dist2D / 80, 0.65, 1.0)
-            local strength = cfg.aimStrength * distScale
+        if dx * dx + dy * dy > 0.25 then
+            local smooth = math.clamp(cfg.aimSmooth, 0, 0.98)
+            local fraction = math.clamp(cfg.aimStrength, 0, 1) * (1 - smooth ^ (dt * 60))
 
             if mousemoverel and not uis.TouchEnabled then
-                mousemoverel(dx * strength, dy * strength)
+                local residual = ESPX.aimResidual
+                residual.x += dx * fraction
+                residual.y += dy * fraction
+                local moveX = residual.x >= 0 and math.floor(residual.x) or math.ceil(residual.x)
+                local moveY = residual.y >= 0 and math.floor(residual.y) or math.ceil(residual.y)
+                if moveX ~= 0 or moveY ~= 0 then
+                    mousemoverel(moveX, moveY)
+                    residual.x -= moveX
+                    residual.y -= moveY
+                end
             else
-                local lerpAlpha = math.clamp(strength * dt * 18, 0, 0.5)
                 local targetCF = CFrame.new(cam.CFrame.Position, predictedPos)
-                cam.CFrame = cam.CFrame:Lerp(targetCF, lerpAlpha)
+                cam.CFrame = cam.CFrame:Lerp(targetCF, math.clamp(fraction, 0, 1))
             end
         end
+    else
+        ESPX.aimResidual.x, ESPX.aimResidual.y = 0, 0
     end
 end))
 
@@ -6529,6 +6601,7 @@ do
         pcall(ESPX.restoreReshade)
         pcall(ESPX.restorePhoto)
         pcall(ESPX.restoreProjectile)
+        pcall(ESPX.restoreAim)
         pcall(ESPX.restoreSelfHeadCam)
         pcall(ESPX.stopFreecam)
         pcall(ESPX.clearViewLines)
