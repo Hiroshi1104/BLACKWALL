@@ -614,7 +614,7 @@ footerLeft.BackgroundTransparency = 1
 footerLeft.Position = UDim2.new(0, 10, 0, 1)
 footerLeft.Size = UDim2.new(0.6, 0, 1, -1)
 footerLeft.Font = Enum.Font.Code
-footerLeft.Text = "NETRUNNER  ▸  " .. string.upper(lplr.Name) .. "  •  BUILD: CUSTOM-MODEL-ESP"
+footerLeft.Text = "NETRUNNER  ▸  " .. string.upper(lplr.Name) .. "  •  BUILD: CUSTOM-MODEL-DEBUG"
 footerLeft.TextColor3 = C.muted
 footerLeft.TextSize = 9
 footerLeft.TextXAlignment = Enum.TextXAlignment.Left
@@ -3302,7 +3302,46 @@ createSection("[ SERVER ]")
 createActionButton("Rejoin Server", function() ESPX.rejoin() end)
 createActionButton("Server Hop", function() ESPX.serverHop() end)
 
+function ESPX.dumpCustomModels()
+    local lines = {}
+    local function add(t)
+        if #lines < 400 then lines[#lines + 1] = t
+        elseif #lines == 400 then lines[#lines + 1] = "... (truncated)" end
+    end
+    local count = 0
+    for _, model in ipairs(ws:GetChildren()) do
+        if model:IsA("Model") and not model:FindFirstChildOfClass("Humanoid") then
+            count += 1
+            add("== " .. model.Name .. " ==")
+            local attrs = model:GetAttributes()
+            local any = false
+            for k, v in pairs(attrs) do add("  @" .. k .. " = " .. tostring(v)); any = true end
+            if not any then add("  (no attributes)") end
+            local kids = {}
+            for _, c in ipairs(model:GetChildren()) do kids[#kids + 1] = c.Name .. "[" .. c.ClassName .. "]" end
+            add("  children: " .. table.concat(kids, ", "))
+            local part = model:FindFirstChildWhichIsA("BasePart", true)
+            if part then
+                for _, w in ipairs(part:GetChildren()) do
+                    if w:IsA("Weld") or w:IsA("WeldConstraint") or w:IsA("Motor6D") then
+                        add(string.format("  %s on %s: Part0=%s Part1=%s", w.ClassName, part.Name,
+                            w.Part0 and w.Part0:GetFullName() or "nil", w.Part1 and w.Part1:GetFullName() or "nil"))
+                    end
+                end
+            end
+        end
+    end
+    add("")
+    add("Humanoid-less top-level models checked: " .. count)
+    local text = table.concat(lines, "\n")
+    print(text)
+    local copyFn = setclipboard or toclipboard
+    if type(copyFn) == "function" then pcall(copyFn, text) end
+    return "[" .. #lines .. " LINES]"
+end
+
 createSection("[ DEBUG ]")
+createActionButton("Dump Custom Models", function() return ESPX.dumpCustomModels() end)
 createActionButton("Dump Killer Info", function() return ESPX.dumpKillerInfo() end)
 createActionButton("Dump Veil Spear", function() return ESPX.dumpVeilSpear() end)
 createActionButton("Record Projectile (10s)", function() return ESPX.recordProjectiles() end)
