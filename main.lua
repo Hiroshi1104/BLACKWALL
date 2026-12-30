@@ -614,7 +614,7 @@ footerLeft.BackgroundTransparency = 1
 footerLeft.Position = UDim2.new(0, 10, 0, 1)
 footerLeft.Size = UDim2.new(0.6, 0, 1, -1)
 footerLeft.Font = Enum.Font.Code
-footerLeft.Text = "NETRUNNER  ▸  " .. string.upper(lplr.Name) .. "  •  BUILD: AIM-UPGRADE"
+footerLeft.Text = "NETRUNNER  ▸  " .. string.upper(lplr.Name) .. "  •  BUILD: CUSTOM-MODEL-ESP"
 footerLeft.TextColor3 = C.muted
 footerLeft.TextSize = 9
 footerLeft.TextXAlignment = Enum.TextXAlignment.Left
@@ -6253,6 +6253,81 @@ do
 end
 
 do
+    local ATTR_KEYS = {"player", "Player", "PlayerId", "OwnerId", "Owner"}
+    local customHighlight, customModel = {}, {}
+    local scanTimer = 1
+
+    local function matchesPlayer(model, plr)
+        for _, key in ipairs(ATTR_KEYS) do
+            local value = model:GetAttribute(key)
+            if value ~= nil and tostring(value) == tostring(plr.UserId) then return true end
+        end
+        return false
+    end
+
+    local function findCustomModel(plr)
+        for _, child in ipairs(ws:GetChildren()) do
+            if child:IsA("Model") and child ~= plr.Character and matchesPlayer(child, plr) then return child end
+        end
+        return nil
+    end
+
+    local function clearCustom(plr)
+        if customHighlight[plr] then customHighlight[plr]:Destroy() end
+        customHighlight[plr] = nil
+        customModel[plr] = nil
+    end
+
+    task.spawn(function()
+        while not terminated do
+            if toggles.PlayerESP then
+                scanTimer += 0.1
+                if scanTimer >= 1 then
+                    scanTimer = 0
+                    for _, plr in ipairs(plrs:GetPlayers()) do
+                        if plr ~= lplr then
+                            local model = findCustomModel(plr)
+                            if model ~= customModel[plr] then
+                                clearCustom(plr)
+                                customModel[plr] = model
+                            end
+                        end
+                    end
+                end
+                for plr, model in pairs(customModel) do
+                    if model.Parent then
+                        local hl = customHighlight[plr]
+                        if not hl then
+                            hl = Instance.new("Highlight")
+                            hl.Name = "PlayerHighlightCustom"
+                            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                            hl.Adornee = model
+                            hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+                            hl.Parent = model
+                            customHighlight[plr] = hl
+                        end
+                        hl.FillColor = ESPX.playerColor(plr)
+                        hl.FillTransparency = 1 - math.clamp(cfg.playerFillOpacity, 0, 1)
+                        hl.OutlineTransparency = 1 - math.clamp(cfg.playerOutlineOpacity, 0, 1)
+                    else
+                        clearCustom(plr)
+                    end
+                end
+            else
+                for plr in pairs(customModel) do clearCustom(plr) end
+            end
+            task.wait(0.1)
+        end
+    end)
+
+    ESPX.track(plrs.PlayerRemoving:Connect(clearCustom))
+
+    ESPX.restoreCustomPlayerModels = function()
+        for plr in pairs(customModel) do clearCustom(plr) end
+    end
+end
+
+do
     local function getGeneratorColor()
         return Color3.fromHSV(math.clamp(cfg.genHue, 0, 360) / 360, 1, 1)
     end
@@ -6602,6 +6677,7 @@ do
         pcall(ESPX.restorePhoto)
         pcall(ESPX.restoreProjectile)
         pcall(ESPX.restoreAim)
+        pcall(ESPX.restoreCustomPlayerModels)
         pcall(ESPX.restoreSelfHeadCam)
         pcall(ESPX.stopFreecam)
         pcall(ESPX.clearViewLines)
