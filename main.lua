@@ -614,7 +614,7 @@ footerLeft.BackgroundTransparency = 1
 footerLeft.Position = UDim2.new(0, 10, 0, 1)
 footerLeft.Size = UDim2.new(0.6, 0, 1, -1)
 footerLeft.Font = Enum.Font.Code
-footerLeft.Text = "NETRUNNER  ▸  " .. string.upper(lplr.Name) .. "  •  BUILD: CUSTOM-MODEL-DEBUG"
+footerLeft.Text = "NETRUNNER  ▸  " .. string.upper(lplr.Name) .. "  •  BUILD: CUSTOM-MODEL-DEBUG-3"
 footerLeft.TextColor3 = C.muted
 footerLeft.TextSize = 9
 footerLeft.TextXAlignment = Enum.TextXAlignment.Left
@@ -3305,34 +3305,55 @@ createActionButton("Server Hop", function() ESPX.serverHop() end)
 function ESPX.dumpCustomModels()
     local lines = {}
     local function add(t)
-        if #lines < 400 then lines[#lines + 1] = t
-        elseif #lines == 400 then lines[#lines + 1] = "... (truncated)" end
+        if #lines < 500 then lines[#lines + 1] = t
+        elseif #lines == 500 then lines[#lines + 1] = "... (truncated)" end
     end
-    local count = 0
+    local function getAnchor(model)
+        return model.PrimaryPart or model:FindFirstChild("HumanoidRootPart") or model:FindFirstChildWhichIsA("BasePart", true)
+    end
+
+    add("== PLAYERS (via Players service) ==")
+    for _, plr in ipairs(plrs:GetPlayers()) do
+        local char = plr.Character
+        local anchor = char and getAnchor(char)
+        add(string.format("%s  Character=%s  CharName=%s  Position=%s", plr.Name,
+            char and "yes" or "no", char and char.Name or "-", anchor and tostring(anchor.Position) or "n/a"))
+    end
+
+    add("")
+    add("== TOP-LEVEL WORKSPACE MODELS WITH A HUMANOID (candidates for the custom body) ==")
+    local candidates = {}
     for _, model in ipairs(ws:GetChildren()) do
-        if model:IsA("Model") and not model:FindFirstChildOfClass("Humanoid") then
-            count += 1
-            add("== " .. model.Name .. " ==")
-            local attrs = model:GetAttributes()
-            local any = false
-            for k, v in pairs(attrs) do add("  @" .. k .. " = " .. tostring(v)); any = true end
-            if not any then add("  (no attributes)") end
-            local kids = {}
-            for _, c in ipairs(model:GetChildren()) do kids[#kids + 1] = c.Name .. "[" .. c.ClassName .. "]" end
-            add("  children: " .. table.concat(kids, ", "))
-            local part = model:FindFirstChildWhichIsA("BasePart", true)
-            if part then
-                for _, w in ipairs(part:GetChildren()) do
-                    if w:IsA("Weld") or w:IsA("WeldConstraint") or w:IsA("Motor6D") then
-                        add(string.format("  %s on %s: Part0=%s Part1=%s", w.ClassName, part.Name,
-                            w.Part0 and w.Part0:GetFullName() or "nil", w.Part1 and w.Part1:GetFullName() or "nil"))
-                    end
+        if model:IsA("Model") and model:FindFirstChildOfClass("Humanoid") then
+            candidates[#candidates + 1] = model
+        end
+    end
+    add("count: " .. #candidates)
+    for _, model in ipairs(candidates) do
+        local anchor = getAnchor(model)
+        local pos = anchor and anchor.Position
+        add("-- " .. model.Name .. "  Position=" .. (pos and tostring(pos) or "n/a"))
+        local any = false
+        for k, v in pairs(model:GetAttributes()) do add("  @" .. k .. " = " .. tostring(v)); any = true end
+        if not any then add("  (no attributes)") end
+        if pos then
+            local bestPlr, bestDist = nil, math.huge
+            for _, plr in ipairs(plrs:GetPlayers()) do
+                local char = plr.Character
+                local theirAnchor = char and model ~= char and getAnchor(char)
+                if theirAnchor then
+                    local dist = (theirAnchor.Position - pos).Magnitude
+                    if dist < bestDist then bestPlr, bestDist = plr, dist end
                 end
+            end
+            if bestPlr then
+                add(string.format("  nearest player's own Character: %s  distance=%.1f studs", bestPlr.Name, bestDist))
+            else
+                add("  nearest player's own Character: none found")
             end
         end
     end
-    add("")
-    add("Humanoid-less top-level models checked: " .. count)
+
     local text = table.concat(lines, "\n")
     print(text)
     local copyFn = setclipboard or toclipboard
@@ -6301,6 +6322,7 @@ do
             local value = model:GetAttribute(key)
             if value ~= nil and tostring(value) == tostring(plr.UserId) then return true end
         end
+        if model.Name == plr.Name and model:FindFirstChildOfClass("Humanoid") then return true end
         return false
     end
 
